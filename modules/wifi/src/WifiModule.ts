@@ -1,7 +1,4 @@
-import { NativeModule, requireNativeModule } from 'expo';
+import { requireOptionalNativeModule } from 'expo';
+import type { WifiNative } from './Wifi.types';
 
-declare class WifiModule extends NativeModule<{}> {
-  hello(): string;
-}
-
-export default requireNativeModule<WifiModule>('Wifi');
+export default requireOptionalNativeModule<WifiNative>('Wifi');

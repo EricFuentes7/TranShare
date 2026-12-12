@@ -8,7 +8,19 @@
     "scheme": "transhare",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "icon": "./assets/expo.icon"
+      "icon": "./assets/expo.icon",
+      "entitlements": {
+        "com.apple.developer.wifi-aware": ["Publish", "Subscribe"]
+      },
+      "infoPlist": {
+        "WiFiAwareServices": {
+          "_transhare._udp": {
+            "Publishable": {},
+            "Subscribable": {}
+          }
+        },
+        "NSLocalNetworkUsageDescription": "Transhare comprueba la conexión directa con el móvil que elijas."
+      }
     },
     "android": {
       "adaptiveIcon": {

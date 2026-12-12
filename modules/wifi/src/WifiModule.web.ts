@@ -1,6 +1,3 @@
-import { registerWebModule, NativeModule } from 'expo';
+import type { WifiNative } from './Wifi.types';
 
-// WifiModule is not available on the web platform.
-class WifiModule extends NativeModule<{}> {}
-
-export default registerWebModule(WifiModule, 'WifiModule');
+export default null as WifiNative | null;

@@ -1,4 +1,5 @@
 import { Image } from 'expo-image';
+import { Link } from 'expo-router';
 import { type ComponentRef, useRef, useState } from 'react';
 import {
   KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
@@ -63,6 +64,7 @@ export default function ChatScreen() {
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={styles.container}>
         <View style={styles.panel}>
+          <Link href="/wifi" style={styles.wifi}>Wi-Fi Aware  ›</Link>
           <ScrollView
             ref={scroll}
             contentContainerStyle={styles.history}
@@ -112,6 +114,7 @@ export default function ChatScreen() {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: '#f4f3fc' },
   container: { flex: 1, width: '100%', maxWidth: 520, alignSelf: 'center', padding: 14 },
+  wifi: { paddingHorizontal: 20, paddingVertical: 14, alignSelf: 'flex-end', color: '#5642ca', fontFamily: 'Outfit', fontSize: 16 },
   panel: { flex: 1, borderRadius: 34, backgroundColor: '#fff', overflow: 'hidden' },
   history: {
     flexGrow: 1, justifyContent: 'flex-end', gap: 16,
