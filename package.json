@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "main": "expo-router/entry",
   "dependencies": {
+    "@expo-google-fonts/outfit": "^0.4.3",
     "@expo/ui": "~58.1.2",
     "expo": "~58.1.3",
     "expo-constants": "~58.0.16",
@@ -29,6 +30,8 @@
   },
   "devDependencies": {
     "@types/react": "~19.3.0",
+    "eslint": "^9.0.0",
+    "eslint-config-expo": "~58.0.4",
     "typescript": "~6.0.3"
   },
   "scripts": {
