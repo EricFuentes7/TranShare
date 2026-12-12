@@ -15,7 +15,7 @@ class WifiModule : Module() {
 
   private fun availability(): String {
     val context = appContext.reactContext ?: return "La aplicación aún no está lista."
-    if (Build.VERSION.SDK_INT < 34) return "Esta prueba requiere Android 14 o posterior."
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return "Esta prueba requiere Android 13 o posterior."
     if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_AWARE)) {
       return "Este móvil no admite Wi-Fi Aware."
     }

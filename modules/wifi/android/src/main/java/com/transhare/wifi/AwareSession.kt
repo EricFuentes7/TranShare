@@ -7,6 +7,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.wifi.aware.*
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.system.OsConstants
@@ -18,7 +19,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
-// Created only on API 34+ after requesting Nearby Devices. All Aware callbacks
+// Created only on API 33+ after requesting Nearby Devices. All Aware callbacks
 // and state transitions run on main. Only the socket workers perform blocking I/O.
 @SuppressLint("MissingPermission", "NewApi")
 internal class AwareSession(
@@ -52,7 +53,8 @@ internal class AwareSession(
   }
 
   fun start() = checked {
-    canPair = manager.characteristics?.isAwarePairingSupported == true
+    canPair = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+      manager.characteristics?.isAwarePairingSupported == true
     status("Iniciando Wi-Fi Aware…")
     manager.attach(object : AttachCallback() {
       override fun onAttachFailed() = fail("Wi-Fi Aware ocupado. Desactiva el hotspot y vuelve a intentarlo.")
@@ -89,7 +91,8 @@ internal class AwareSession(
   private fun listPeers() {
     if (closed || selected != null) return
     emit(mapOf("type" to "peers", "peers" to peers.map { (id, info) ->
-      mapOf("id" to id, "name" to (androidLabel(info) ?: info.pairedAlias ?: "Wi-Fi Aware · ${id.take(4)}"))
+      val alias = if (canPair) info.pairedAlias else null
+      mapOf("id" to id, "name" to (androidLabel(info) ?: alias ?: "Wi-Fi Aware · ${id.take(4)}"))
     }))
   }
 
@@ -109,6 +112,7 @@ internal class AwareSession(
     }
     override fun onServiceDiscovered(info: ServiceDiscoveryInfo) {
       if (closed || selected != null) return
+      if (!canPair && androidLabel(info) == null) return
       val key = peers.entries.firstOrNull { it.value.peerHandle == info.peerHandle }?.key
       if (key == null && peers.size >= 32) return
       peers[key ?: UUID.randomUUID().toString()] = info
@@ -177,6 +181,7 @@ internal class AwareSession(
       directKey = pin
       discovery?.sendMessage(peer, 1, REQUEST)
     } else {
+      if (!canPair) return@checked fail("Este Android no admite el emparejamiento NAN requerido por iOS.")
       val alias = "Transhare-${UUID.randomUUID().toString().take(6)}"
       discovery?.initiatePairingRequest(peer, alias, Characteristics.WIFI_AWARE_CIPHER_SUITE_NCS_PK_PASN_128, pin)
     }
