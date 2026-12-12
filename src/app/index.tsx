@@ -1,19 +1,11 @@
-import { type ComponentRef, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { router } from 'expo-router';
+import { type ComponentRef, useRef, useState, useSyncExternalStore } from 'react';
 import { Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import Animated, { FadeIn, FadeInUp, FadeOut, FadeOutUp, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
+import Animated, { FadeIn, FadeInUp, FadeOut, FadeOutUp } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-type Message = { author: string; body: string; mine?: boolean };
-const channels = ['General', 'Ruta', 'Equipo'];
-const initialChats: Message[][] = [
-  [
-    { author: 'Lucía', body: '¿Dónde nos vemos para salir?' },
-    { author: 'Dani', body: 'En la entrada del parque, junto a la fuente.' },
-    { author: 'Lucía', body: 'Perfecto, llego en cinco minutos' },
-  ],
-  [{ author: 'Dani', body: 'Seguimos el sendero del río.' }],
-  [{ author: 'Lucía', body: '¿Se oye bien por aquí?' }],
-];
+import { useWifi } from '@/hooks/use-wifi';
+import { channels, fitsText, validAlias } from '../../modules/wifi';
 
 const supportsBlur = Platform.OS === 'web' || (Platform.OS === 'android' && Number(Platform.Version) >= 31);
 const red = '#D71916';
@@ -28,44 +20,39 @@ function Wordmark({ compact = false }) {
   );
 }
 
-function VoiceWave() {
-  const pulse = useSharedValue(0);
-  useEffect(() => {
-    pulse.value = withRepeat(withTiming(1, { duration: 380 }), -1, true);
-  }, [pulse]);
-  const outer = useAnimatedStyle(() => ({ transform: [{ scaleY: 0.4 + pulse.value * 0.6 }] }));
-  const inner = useAnimatedStyle(() => ({ transform: [{ scaleY: 1 - pulse.value * 0.65 }] }));
-  return (
-    <View style={s.wave}>
-      {[12, 19, 22, 16, 10].map((height, index) => (
-        <Animated.View key={index} style={[s.bar, { height }, index % 2 ? inner : outer]} />
-      ))}
-    </View>
-  );
-}
-
 const subscribeToHydration = () => () => { };
 
 export default function ChatScreen() {
+  const { conversationId } = useWifi();
+  const [channel, setChannel] = useState(0);
+  return <Chat key={conversationId} channel={channel} setChannel={setChannel} />;
+}
+
+function Chat({ channel, setChannel }: { channel: number; setChannel: (index: number) => void }) {
+  const wifi = useWifi();
   // Mount the web input after hydration so autofill extensions can't alter the initial DOM.
   const showNameInput = useSyncExternalStore(subscribeToHydration, () => true, () => false);
-
   const scroll = useRef<ComponentRef<ScrollView>>(null);
   const [name, setName] = useState('');
-  const [joined, setJoined] = useState(false);
-  const [channel, setChannel] = useState(0);
   const [open, setOpen] = useState(false);
-  const [chats, setChats] = useState(initialChats);
   const [drafts, setDrafts] = useState(() => channels.map(() => ''));
-  const [holding, setHolding] = useState(false);
+  const selected = channels[channel];
   const draft = drafts[channel];
-  const canSend = !!draft.trim();
+  const body = draft.trim();
+  const tooLong = !fitsText(body);
+  const canSend = !!wifi.link && !!body && !tooLong;
+  const validName = validAlias(name.trim());
 
   function enter() {
-    if (!name.trim()) return;
+    if (!validName) return;
     Keyboard.dismiss();
-    setName(name.trim());
-    setJoined(true);
+    wifi.setName(name.trim());
+  }
+
+  function connect() {
+    Keyboard.dismiss();
+    setOpen(false);
+    router.push('/wifi');
   }
 
   function edit(value: string) {
@@ -73,16 +60,13 @@ export default function ChatScreen() {
   }
 
   function send() {
-    if (!canSend) return;
-    const message = { author: name, body: draft.trim(), mine: true };
-    setChats(previous => previous.map((chat, i) => i === channel ? [...chat, message] : chat));
-    edit('');
+    if (canSend && wifi.send(selected, body)) edit('');
   }
 
   return (
     <SafeAreaView style={s.screen}>
       <KeyboardAvoidingView style={s.page} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        {!joined ? (
+        {!wifi.name ? (
           <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.welcome}>
             <Wordmark />
             {showNameInput ? (
@@ -92,8 +76,11 @@ export default function ChatScreen() {
             ) : (
               <View style={s.namePlaceholder} />
             )}
-            <Pressable accessibilityRole="button" disabled={!name.trim()} onPress={enter}
-              style={[s.enter, !name.trim() && { opacity: 0.5 }]}>
+            {!!name.trim() && !validName && (
+              <Text style={s.warning}>Usa letras, números, espacios, puntos o guiones.</Text>
+            )}
+            <Pressable accessibilityRole="button" disabled={!validName} onPress={enter}
+              style={[s.enter, !validName && { opacity: 0.5 }]}>
               <Text style={s.control}>Entrar</Text>
             </Pressable>
           </ScrollView>
@@ -101,18 +88,24 @@ export default function ChatScreen() {
           <Animated.View entering={FadeIn.duration(220)} style={s.chat}>
             <View style={s.header}>
               <Wordmark compact />
-              <Text numberOfLines={1} style={s.user}>{name}</Text>
+              <Text numberOfLines={1} style={s.user}>{wifi.name}</Text>
             </View>
             <View style={s.selector}>
+              <Pressable accessibilityRole="button" onPress={connect} style={s.connection}>
+                <Text numberOfLines={1} style={s.connectionText}>
+                  {wifi.link ? `Conectado con ${wifi.link.alias}` : wifi.role ? 'Conectando…' : 'Conectar otro móvil'}
+                </Text>
+                <Text style={s.connectionLabel}>Wi-Fi Aware ›</Text>
+              </Pressable>
               <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }}
-                accessibilityLabel={`Canal ${channels[channel]}, cambiar canal`}
+                accessibilityLabel={`Canal ${selected}, cambiar canal`}
                 onPress={() => {
                   Keyboard.dismiss();
                   setOpen(!open);
                 }} style={[s.channel, open && s.activeChannel]}>
                 <View style={s.channelName}>
                   <View style={s.dot} />
-                  <Text style={[s.heading, open && s.white]}>Canal {channels[channel]}</Text>
+                  <Text style={[s.heading, open && s.white]}>Canal {selected}</Text>
                 </View>
                 <Animated.View style={[s.chevron, { borderColor: open ? 'white' : ink, transform: [{ rotate: open ? '225deg' : '45deg' }] }]} />
               </Pressable>
@@ -138,46 +131,49 @@ export default function ChatScreen() {
                   keyboardShouldPersistTaps="handled"
                   onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: false })}
                   onLayout={() => scroll.current?.scrollToEnd({ animated: false })}>
-                  <Text style={s.day}>Hoy</Text>
-                  {chats[channel].map((message, index) => (
-                    <View key={index} style={[s.bubble, message.mine && s.mine]}>
-                      {!message.mine && <Text style={s.author}>{message.author}</Text>}
-                      <Text selectable style={[s.body, message.mine && s.white]}>{message.body}</Text>
+                  {!wifi.link && (
+                    <Text style={s.day} accessibilityLiveRegion="polite">
+                      {wifi.role || wifi.error ? wifi.message : wifi.available
+                        ? 'Conecta otro móvil para enviar mensajes.'
+                        : 'Necesitas la app nativa con Wi-Fi Aware para conectar dos móviles.'}
+                    </Text>
+                  )}
+                  {wifi.link && !wifi.chats[selected].length && (
+                    <Text style={s.day}>Aún no hay mensajes en {selected}.</Text>
+                  )}
+                  {wifi.chats[selected].map(message => (
+                    <View key={`${message.delivery ? 'out' : 'in'}-${message.seq}`}
+                      style={[s.bubble, !!message.delivery && s.mine]}>
+                      {!message.delivery && <Text style={s.author}>{message.author}</Text>}
+                      <Text selectable style={[s.body, !!message.delivery && s.white]}>{message.body}</Text>
+                      {message.delivery === 'failed' ? (
+                        <Pressable accessibilityRole="button" disabled={!wifi.link} hitSlop={8}
+                          onPress={() => wifi.send(selected, message.body, message.seq)}>
+                          <Text style={s.delivery}>{wifi.link ? 'Sin confirmar · Reintentar' : 'Sin confirmar'}</Text>
+                        </Pressable>
+                      ) : message.delivery && (
+                        <Text style={s.delivery}>{message.delivery === 'delivered' ? 'Entregado' : 'Enviando…'}</Text>
+                      )}
                     </View>
                   ))}
                 </ScrollView>
                 <View style={s.footer}>
+                  {tooLong && <Text style={s.warning}>El mensaje es demasiado largo. Acórtalo para enviarlo.</Text>}
                   <View style={s.row}>
-                    <Animated.View style={[s.field, { marginRight: canSend ? 0 : 94, paddingRight: canSend ? 50 : 14 }]}>
-                      <View>
-                        <Text accessible={false} aria-hidden style={[s.input, s.measure]}>{draft + '\u200B'}</Text>
-                        <TextInput key={channel} style={[s.input, s.editor]}
-                          placeholder="Mensaje" accessibilityLabel="Mensaje" placeholderTextColor="#646462"
-                          multiline value={draft} onChangeText={edit} onFocus={() => setOpen(false)} />
+                    <View style={s.field}>
+                      <Text accessible={false} aria-hidden style={[s.input, s.measure]}>{draft + '\u200B'}</Text>
+                      <TextInput key={channel} style={[s.input, s.editor]}
+                        placeholder={wifi.link ? 'Mensaje' : 'Sin conexión'} accessibilityLabel="Mensaje"
+                        placeholderTextColor="#646462" editable={!!wifi.link}
+                        multiline value={draft} onChangeText={edit} onFocus={() => setOpen(false)} />
+                    </View>
+                    <Pressable accessibilityRole="button" accessibilityLabel="Enviar" disabled={!canSend}
+                      hitSlop={4} style={[s.action, !canSend && s.disabled]} onPress={send}>
+                      <View style={s.arrow}>
+                        <View style={s.tip} />
+                        <View style={s.stem} />
                       </View>
-                    </Animated.View>
-                    <Animated.View style={[s.action, {
-                      width: canSend ? 36 : 86, right: canSend ? 4 : 0,
-                      height: canSend ? 36 : 44, bottom: canSend ? 4 : 0, backgroundColor: holding ? ink : red
-                    }]}>
-                      {canSend ? (
-                        <Pressable key="send" accessibilityRole="button" accessibilityLabel="Enviar" style={s.button} onPress={send}>
-                          <Animated.View entering={FadeIn.duration(150)} style={s.arrow}>
-                            <View style={s.tip} />
-                            <View style={s.stem} />
-                          </Animated.View>
-                        </Pressable>
-                      ) : (
-                        <Pressable key="voice" accessibilityRole="button" accessibilityLabel="Hablar"
-                          accessibilityHint="Mantén pulsado para previsualizar la voz en directo"
-                          style={s.button}
-                          delayLongPress={250}
-                          onLongPress={() => setHolding(true)}
-                          onPressOut={() => setHolding(false)}>
-                          {holding ? <VoiceWave /> : <Text style={s.control}>Hablar</Text>}
-                        </Pressable>
-                      )}
-                    </Animated.View>
+                    </Pressable>
                   </View>
                 </View>
               </View>
@@ -205,6 +201,12 @@ const s = StyleSheet.create({
   brand: { width: '48%', maxWidth: 180, height: 25 },
   user: { flexShrink: 1, color: '#50504F', fontFamily: mono, fontSize: 13 },
   selector: { paddingHorizontal: 16 },
+  connection: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+    minHeight: 44, marginTop: -12, marginBottom: 6, paddingHorizontal: 4 },
+  connectionText: { ...base, fontSize: 16, flexShrink: 1 },
+  connectionLabel: { ...base, color: red, fontSize: 15 },
+  warning: { ...base, color: red, fontSize: 14, marginVertical: 8, textAlign: 'center' },
+  delivery: { ...base, color: 'white', fontSize: 13, alignSelf: 'flex-end' },
   channel: { ...outline, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 50, paddingHorizontal: 18, gap: 8 },
   channelName: { flexDirection: 'row', alignItems: 'center', gap: 12, flexShrink: 1 },
   activeChannel: { backgroundColor: ink },
@@ -221,7 +223,7 @@ const s = StyleSheet.create({
   dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: red },
   option: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 14, minHeight: 46, borderRadius: 20 },
   history: { padding: 16, gap: 12 },
-  day: { color: '#595957', fontFamily: mono, fontSize: 12, alignSelf: 'center', marginVertical: 6 },
+  day: { textAlign: 'center', color: '#595957', fontFamily: mono, fontSize: 12, alignSelf: 'center', marginVertical: 6 },
   bubble: { ...outline, borderRadius: 20, alignSelf: 'flex-start', maxWidth: '84%', paddingHorizontal: 15, paddingVertical: 10, gap: 3 },
   mine: { alignSelf: 'flex-end', backgroundColor: red, borderColor: red },
   author: { color: ink, fontFamily: mono, fontSize: 13 },
@@ -229,15 +231,14 @@ const s = StyleSheet.create({
   white: { color: 'white' },
   footer: { paddingHorizontal: 16, paddingVertical: 10 },
   row: { justifyContent: 'center' },
-  field: { ...outline, borderRadius: 22, paddingLeft: 15, minHeight: 44, justifyContent: 'center', transitionProperty: 'all', transitionDuration: 180 },
+  field: { ...outline, borderRadius: 22, paddingHorizontal: 15, marginRight: 52, minHeight: 44, justifyContent: 'center' },
   input: { ...base, fontSize: 16, lineHeight: 20, padding: 0, textAlignVertical: 'top' },
   measure: { opacity: 0, minHeight: 20, maxHeight: 100, marginVertical: 11 },
-  editor: { position: 'absolute', width: '100%', height: '100%', paddingVertical: 10, outlineWidth: 0 },
-  action: { position: 'absolute', borderRadius: 22, transitionProperty: 'all', transitionDuration: 180 },
-  button: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  editor: { position: 'absolute', left: 15, right: 15, height: '100%', paddingVertical: 10, outlineWidth: 0 },
+  action: { position: 'absolute', right: 0, bottom: 0, height: 44, width: 44, borderRadius: 22,
+    alignItems: 'center', justifyContent: 'center', backgroundColor: red },
+  disabled: { backgroundColor: '#838380' },
   arrow: { width: 18, height: 18, alignItems: 'center' },
   tip: { width: 12, height: 12, borderColor: 'white', borderTopWidth: 2, borderLeftWidth: 2, transform: [{ rotate: '45deg' }], top: 3 },
   stem: { position: 'absolute', top: 2, width: 2, height: 15, backgroundColor: 'white' },
-  wave: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  bar: { width: 3, backgroundColor: 'white', borderRadius: 2 },
 });

@@ -53,7 +53,7 @@ final class AwareSession: NSObject, UIAdaptivePresentationControllerDelegate {
         self.status("Elige qué dispositivo vinculado podrá entrar.")
         self.showPeers(Array(paired.values))
       } else {
-        self.status("Buscando canales de dispositivos vinculados…")
+        self.status("Buscando sesiones de dispositivos vinculados…")
         let browser = NetworkBrowser(for: .wifiAware(.connecting(to: .allPairedDevices, from: subscribe)))
         try await browser.run { results in
           guard !Task.isCancelled, self.connection == nil else { return }
@@ -87,7 +87,7 @@ final class AwareSession: NSObject, UIAdaptivePresentationControllerDelegate {
         self.present(controller, from: presenter)
         for try await paired in WAPairedDevice.allDevices {
           if let peer = paired.values.first(where: { existing[$0.id] == nil }) {
-            self.finish("Vinculado con \(peer.name ?? "otro móvil"). Ya puedes crear el canal.")
+            self.finish("Vinculado con \(peer.name ?? "otro móvil"). Ya puedes crear la sesión.")
             return
           }
         }
@@ -104,7 +104,7 @@ final class AwareSession: NSObject, UIAdaptivePresentationControllerDelegate {
         let endpoint = try await picker.endpoint
         var name = "otro móvil"
         if #available(iOS 26.4, *) { name = endpoint.wifiAware?.device.name ?? name }
-        self.finish("Vinculado con \(name). Ya puedes buscar su canal.")
+        self.finish("Vinculado con \(name). Ya puedes buscar su sesión.")
       }
     }
   }
@@ -116,7 +116,7 @@ final class AwareSession: NSObject, UIAdaptivePresentationControllerDelegate {
   }
 
   func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-    finish("Asistente cerrado. Si ya hay vínculo, abre o busca el canal.")
+    finish("Asistente cerrado. Si ya hay vínculo, abre o busca la sesión.")
   }
 
   func select(_ id: String) {

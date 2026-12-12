@@ -3,7 +3,7 @@ import { type ReactNode, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { useWifiDebug } from '@/hooks/use-wifi-debug';
+import { useWifi } from '@/hooks/use-wifi';
 import { validAlias } from '../../modules/wifi';
 
 function Action({ children, onPress, secondary, disabled }: {
@@ -41,13 +41,14 @@ function PinForm({ length, submit }: { length: number; submit: (pin: string) => 
   );
 }
 
-export default function WifiDebug() {
-  const wifi = useWifiDebug();
+export default function WifiScreen() {
+  const wifi = useWifi();
   const ios = Platform.OS === 'ios';
-  const [name, setName] = useState(ios ? 'iPhone' : Platform.OS === 'android' ? 'Android' : 'Web');
+  const [name, setName] = useState(wifi.name || (ios ? 'iPhone' : Platform.OS === 'android' ? 'Android' : 'Web'));
   const alias = name.trim();
   const invalid = !validAlias(alias);
   const { link, role } = wifi;
+  const backToChat = () => router.canGoBack() ? router.back() : router.replace('/');
   const hint = Platform.OS === 'web' ? 'Abre Transhare en un móvil con Wi-Fi Aware.'
     : 'Instala una compilación nativa de Transhare. Expo Go no incluye el módulo Wi-Fi.';
   return (
@@ -56,10 +57,10 @@ export default function WifiDebug() {
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.content}>
           <View style={s.header}>
             <Pressable accessibilityRole="button" hitSlop={10}
-              onPress={() => router.canGoBack() ? router.back() : router.replace('/')}>
+              onPress={backToChat}>
               <Text style={s.accent}>‹  Chat</Text>
             </Pressable>
-            <Text style={s.muted}>Diagnóstico</Text>
+            <Text style={s.muted}>Conexión</Text>
           </View>
           <Text style={s.title}>Wi-Fi Aware</Text>
           <View style={s.diagram}>
@@ -79,26 +80,31 @@ export default function WifiDebug() {
           <Text selectable accessibilityLiveRegion="polite" style={[s.text, wifi.error && s.error]}>
             {wifi.available ? wifi.message : hint}
           </Text>
-          {link && <Text style={s.muted}>El alias lo elige el otro móvil. El identificador cambia en cada sesión.</Text>}
+          {link && (
+            <>
+              <Action onPress={backToChat}>Abrir chat</Action>
+              <Text style={s.muted}>El alias lo elige el otro móvil. El identificador cambia en cada sesión.</Text>
+            </>
+          )}
           {wifi.available && !role && (
             <>
-              <Text style={s.muted}>Tu alias en esta prueba</Text>
+              <Text style={s.muted}>Tu nombre en el chat</Text>
               <TextInput style={s.input} accessibilityLabel="Tu alias" value={name} onChangeText={setName}
                 autoCorrect={false} maxLength={28} returnKeyType="done" />
               {invalid && <Text style={s.error}>Usa letras, números, espacios, puntos o guiones.</Text>}
               <View style={s.row}>
-                <Action disabled={invalid} onPress={() => wifi.start('host', alias)}>Crear canal</Action>
-                <Action secondary disabled={invalid} onPress={() => wifi.start('join', alias)}>Buscar canal</Action>
+                <Action disabled={invalid} onPress={() => wifi.start('host', alias)}>Crear sesión</Action>
+                <Action secondary disabled={invalid} onPress={() => wifi.start('join', alias)}>Buscar sesión</Action>
               </View>
               {ios ? (
                 <>
                   <Text style={s.subtitle}>Primera conexión</Text>
-                  <Text style={s.muted}>Vincula los móviles una vez con el PIN de iOS. Después crea el canal y búscalo desde el otro móvil.</Text>
-                  <Action secondary onPress={() => wifi.start('host', alias, true)}>Mostrar PIN de iOS</Action>
-                  <Action secondary onPress={() => wifi.start('join', alias, true)}>Vincular con otro iPhone</Action>
+                  <Text style={s.muted}>Vincula los móviles una vez con el PIN de iOS. Después crea una sesión y búscala desde el otro móvil.</Text>
+                  <Action secondary disabled={invalid} onPress={() => wifi.start('host', alias, true)}>Mostrar PIN de iOS</Action>
+                  <Action secondary disabled={invalid} onPress={() => wifi.start('join', alias, true)}>Vincular con otro iPhone</Action>
                 </>
               ) : (
-                <Text style={s.muted}>Entre dos Android, crea un canal y comparte la clave. Para probar con iPhone, muestra el PIN en iOS y busca desde aquí. La compatibilidad es experimental.</Text>
+                <Text style={s.muted}>Entre dos Android, crea una sesión y comparte la clave. Para probar con iPhone, muestra el PIN en iOS y busca desde aquí. La compatibilidad es experimental.</Text>
               )}
             </>
           )}

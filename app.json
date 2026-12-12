@@ -10,7 +10,10 @@
     "ios": {
       "icon": "./assets/expo.icon",
       "entitlements": {
-        "com.apple.developer.wifi-aware": ["Publish", "Subscribe"]
+        "com.apple.developer.wifi-aware": [
+          "Publish",
+          "Subscribe"
+        ]
       },
       "infoPlist": {
         "WiFiAwareServices": {
@@ -20,7 +23,8 @@
           }
         },
         "NSLocalNetworkUsageDescription": "Transhare comprueba la conexión directa con el móvil que elijas."
-      }
+      },
+      "bundleIdentifier": "com.anonymous.transhare"
     },
     "android": {
       "adaptiveIcon": {

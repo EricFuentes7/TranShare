@@ -7,7 +7,7 @@ type Result = { response: string } | { link: Reply };
 // Echo a per-session challenge. A received ping alone never proves that our
 // packets reach the peer. Measuring the immediate pong needs no shared clock.
 export class Probe {
-  private readonly nonce: string;
+  readonly nonce: string;
   private readonly alias: string;
   private sequence = 0;
   private remote = '';
@@ -20,6 +20,10 @@ export class Probe {
     this.nonce = nonce;
     this.alias = alias;
     this.lastReply = now;
+  }
+
+  get peerId() {
+    return this.remote;
   }
 
   ping(now: number) {

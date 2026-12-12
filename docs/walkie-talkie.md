@@ -5,21 +5,36 @@ pueden enviar texto y hablar por turnos. El descubrimiento y el tráfico deben
 funcionar con Bluetooth y datos móviles desactivados, Wi‑Fi encendido y ambos
 dispositivos sin asociar a un punto de acceso. Sin servidor, router ni hotspot.
 
-## Probar la pantalla de diagnóstico
+## Probar el chat de texto
 
-El prototipo comprueba el enlace UDP entre dos dispositivos. El chat sigue
-usando mensajes locales y el micrófono permanece desactivado. Instalar una
-compilación nativa reciente en ambos móviles. Expo Go carece del módulo. En
-iOS comprobar que el perfil de firma incluye la capacidad Wi‑Fi Aware.
+Instalar una compilación nativa reciente en ambos móviles. Expo Go carece
+del módulo y la web solo permite explorar la interfaz. En iOS comprobar que
+el perfil de firma incluye la capacidad Wi‑Fi Aware.
 
-Abrir **Wi-Fi Aware** desde el chat y elegir un alias distinto en cada móvil.
-Mantener la pantalla abierta en ambos durante la prueba.
+Elegir un nombre distinto en cada móvil, pulsar **Entrar** y después
+**Conectar otro móvil**. Mantener ambas apps en primer plano.
 
 | Dispositivos | Cómo establecer el enlace |
 | --- | --- |
-| Dos iPhone con iOS 26+ | En uno pulsar **Mostrar PIN de iOS** y en el otro **Vincular con otro iPhone**. Completar el asistente del sistema una vez. Después, pulsar **Crear canal** y seleccionar el dispositivo autorizado. En el otro pulsar **Buscar canal** y elegir al anfitrión. |
-| Dos Android con Android 14+ | Pulsar **Crear canal** en uno. En el otro, **Buscar canal**, elegir el canal por sus cuatro caracteres e introducir la clave temporal de 12 dígitos. El canal usa una clave compartida de Wi‑Fi Aware independiente del identificador anunciado. |
-| iPhone y Android, experimental | Usar el iPhone como anfitrión. Pulsar **Mostrar PIN de iOS** y buscar el dispositivo desde Android. Introducir el PIN cuando lo solicite. Tras vincular, crear el canal en el iPhone, autorizar el Android y volver a buscar desde Android. Requiere emparejamiento NAN y verificación compatibles. El rol inverso no está implementado. |
+| Dos iPhone con iOS 26+ | En uno pulsar **Mostrar PIN de iOS** y en el otro **Vincular con otro iPhone**. Completar el asistente del sistema una vez. Después, pulsar **Crear sesión** y seleccionar el dispositivo autorizado. En el otro pulsar **Buscar sesión** y elegir al anfitrión. |
+| Dos Android con Android 14+ | Pulsar **Crear sesión** en uno. En el otro, **Buscar sesión**, elegir la sesión por sus cuatro caracteres e introducir la clave temporal de 12 dígitos. La sesión usa una clave compartida de Wi‑Fi Aware independiente del identificador anunciado. |
+| iPhone y Android, experimental | Usar el iPhone como anfitrión. Pulsar **Mostrar PIN de iOS** y buscar el dispositivo desde Android. Introducir el PIN cuando lo solicite. Tras vincular, crear la sesión en el iPhone, autorizar el Android y volver a buscar desde Android. Requiere emparejamiento NAN y verificación compatibles. El rol inverso no está implementado. |
+
+Cuando aparezca **Abrir chat**, pulsarlo en ambos móviles. Probar lo siguiente.
+
+1. Dejar un móvil en **General** y cambiar el otro a **Ruta**. Enviar desde
+   **Ruta** un texto con acentos y emojis. Comprobar que aparece «Entregado»
+   y que **General** sigue vacío.
+2. Cambiar el receptor a **Ruta**. El mensaje debe aparecer una sola vez con
+   el nombre del remitente. Responder y repetir la prueba en **Equipo**.
+3. Volver a **Wi-Fi Aware** y regresar al chat. La conexión sigue activa.
+   Pulsar **Desconectar** para cerrarla. Comprobar que se desactiva el envío.
+
+Los canales son filtros locales de una misma sesión entre dos móviles.
+El receptor guarda los últimos 100 mensajes de cada canal en memoria,
+aunque tenga otro abierto. Una conexión nueva reinicia historiales y borradores.
+«Entregado» indica que la otra app recibió el texto, aunque aún no lo haya leído.
+El micrófono permanece desactivado.
 
 Un vínculo guardado no implica conectividad. El módulo restringe el tráfico
 al enlace Aware y el diagnóstico envía un reto cada segundo. Solo muestra
@@ -27,12 +42,12 @@ al enlace Aware y el diagnóstico envía un reto cada segundo. Solo muestra
 JavaScript. El identificador corto distingue sesiones y el alias lo declara
 el otro usuario. Ninguno acredita la identidad personal.
 
-El registro en memoria conserva los últimos 40 eventos mientras esté abierta
-la pantalla. Las claves no se incluyen en el registro. Tras ocho segundos sin
+El registro en memoria conserva los últimos 40 eventos mientras la app
+siga abierta. Las claves no se incluyen en el registro. Tras ocho segundos sin
 respuesta se cierra el enlace. El descubrimiento y la negociación caducan a los
-dos minutos. Salir de la pantalla o enviar la app a segundo plano cierra la sesión.
+dos minutos. Pasar la app a segundo plano cierra la sesión.
 
-Las pruebas con `node --test modules/wifi/tests/probe.test.mjs` verifican el
+Las pruebas con `node --test modules/wifi/tests/*.test.mjs` verifican el
 protocolo en memoria. Sigue pendiente medir la compatibilidad con móviles reales.
 
 ## Decisión y límite de compatibilidad
@@ -75,8 +90,8 @@ misma prueba de aislamiento y autenticación antes de habilitarse.
 1. Instalar compilaciones con el código nativo y el paquete JS local para que la
    prueba sea independiente de Metro. Desactivar Bluetooth desde Ajustes, los
    datos móviles y los hotspots. Comprobar que ninguno está conectado a una WLAN.
-2. En el iPhone, **Crear canal** publica `_transhare._udp`. En el Android,
-   **Unirse** busca el servicio. Verificar selección, PIN y autorización en ambos.
+2. En el iPhone, **Crear sesión** publica `_transhare._udp`. En el Android,
+   **Buscar sesión** busca el servicio. Verificar selección, PIN y autorización en ambos.
    Repetir invirtiendo los roles, con dos iPhone y con dos Android.
 3. Establecer la ruta de datos segura de Aware. Enviar un reto aleatorio en
    cada dirección y comprobar ambas respuestas por UDP. Registrar por separado
@@ -93,20 +108,21 @@ misma prueba de aislamiento y autenticación antes de habilitarse.
 
 ## Arquitectura en Expo SDK 58
 
-Reutilizar `modules/wifi`, que actualmente solo expone `hello()`. Mantener la
-pantalla de chat en `src/app/index.tsx` y la lógica de sesión fuera de las rutas.
+El módulo `modules/wifi` gestiona el enlace UDP y expone eventos a JavaScript.
+`WifiProvider` comparte una sesión entre el chat y la pantalla de conexión.
+La pantalla de chat está en `src/app/index.tsx`.
 Declarar permisos, servicios y capacidades mediante configuración de Expo y un
 config plugin. Usar una [compilación con el módulo nativo](https://docs.expo.dev/develop/development-builds/introduction/).
 
 | Capa | Responsabilidad |
 | --- | --- |
-| React Native | Crear canal, unirse, mostrar estado y mensajes, mantener pulsado para hablar y soltar para escuchar. |
+| React Native | Crear sesión, unirse, mostrar estado y mensajes, mantener pulsado para hablar y soltar para escuchar. |
 | Interfaz del módulo | Operaciones `getCapabilities`, `host`, `join`, `sendText`, `startTalking`, `stopTalking`, `disconnect`. Eventos de sesión, turno, mensaje, entrega y error. |
 | Swift | [DeviceDiscoveryUI](https://developer.apple.com/documentation/devicediscoveryui) para el emparejamiento con `DevicePairingView` y `DevicePicker`. [Network.framework](https://developer.apple.com/documentation/wifiaware/connecting-paired-devices) con extremos Aware para UDP. Audio con AVAudioSession y AVAudioEngine. |
 | Kotlin | [WifiAwareManager](https://developer.android.com/develop/connectivity/wifi/wifi-aware), [emparejamiento](https://developer.android.com/reference/android/net/wifi/aware/DiscoverySession), WifiAwareNetworkSpecifier y ConnectivityManager. Asociar el socket UDP a la Network Aware, respetando la interfaz IPv6 y el puerto del par. Audio con AudioRecord y AudioTrack. |
 
-El código nativo gestiona los paquetes, temporizadores y audio. JavaScript
-recibe cambios de estado y texto. El módulo comprueba que la conexión pertenece
+El código nativo gestiona los sockets. JavaScript comprueba la conexión,
+procesa el texto y gestiona las confirmaciones y los reintentos. El módulo comprueba que la conexión pertenece
 al dispositivo autorizado y se cierra si se pierde la ruta Aware.
 
 ## Protocolo propuesto
@@ -123,7 +139,11 @@ identificadores personales. Solo una conexión activa por móvil.
 - **Texto y control**. Confirmación por identificador, supresión de duplicados
   y reintentos limitados. Volver a confirmar los duplicados. Mostrar «entregado»
   cuando la app receptora confirme el mensaje. Si se agotan los intentos,
-  permitir reenvío. Limitar inicialmente el texto a 1.024 bytes UTF‑8 por mensaje.
+  permitir reenvío. El prototipo admite hasta 1.024 bytes UTF‑8
+  por datagrama. Reserva 160 para la cabecera y mide el texto serializado
+  como JSON. Los paquetes de texto y confirmación llevan el prefijo `T1:`,
+  ambos identificadores de sesión, canal y secuencia. Hay tres intentos
+  automáticos en total. El reenvío manual conserva el mismo identificador.
 - **Turno de palabra**. Quien crea el canal arbitra las dos solicitudes,
   incluida la suya. Solo concede un turno activo. El otro móvil muestra
   «Escuchando». Cada concesión identifica el turno y caduca si no se renueva.

@@ -38,7 +38,7 @@ class WifiModule : Module() {
       stop()
       val error = availability()
       check(error.isEmpty()) { error }
-      check(!pairOnly) { "En Android, selecciona el iPhone al buscar canales." }
+      check(!pairOnly) { "En Android, selecciona el iPhone al buscar sesiones." }
       val context = checkNotNull(appContext.reactContext).applicationContext
       val session = AwareSession(context, role == "host") { event ->
         sendEvent("onWifi", event + ("session" to id))

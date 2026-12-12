@@ -99,13 +99,13 @@ internal class AwareSession(
     override fun onPublishStarted(session: PublishDiscoverySession) {
       if (closed) return session.close()
       discovery = session
-      status("Canal $channel abierto para otro Android. Comparte la clave en persona.")
+      status("Sesión $channel abierta para otro Android. Comparte la clave en persona.")
       emit(mapOf("type" to "code", "code" to code))
     }
     override fun onSubscribeStarted(session: SubscribeDiscoverySession) {
       if (closed) return session.close()
       discovery = session
-      status(if (canPair) "Buscando canales cercanos…" else "Buscando Android. Este móvil no admite vinculación NAN con iPhone.")
+      status(if (canPair) "Buscando sesiones cercanas…" else "Buscando Android. Este móvil no admite vinculación NAN con iPhone.")
     }
     override fun onServiceDiscovered(info: ServiceDiscoveryInfo) {
       if (closed || selected != null) return
@@ -140,7 +140,7 @@ internal class AwareSession(
       if (peer == selected) fail("Falló la vinculación. Comprueba el PIN y la compatibilidad NAN.")
     }
     override fun onPairingSetupSucceeded(peer: PeerHandle, alias: String) {
-      if (peer == selected) close("Vínculo creado. Abre el canal en el iPhone y vuelve a buscar.")
+      if (peer == selected) close("Vínculo creado. Abre la sesión en el iPhone y vuelve a buscar.")
     }
     override fun onPairingVerificationFailed(peer: PeerHandle) {
       if (peer == selected) fail("El sistema no pudo verificar el vínculo.")
@@ -170,7 +170,7 @@ internal class AwareSession(
 
   fun submitPin(pin: String) = checked {
     val peer = selected ?: return@checked
-    val info = peers.values.firstOrNull { it.peerHandle == peer } ?: return@checked fail("Canal perdido.")
+    val info = peers.values.firstOrNull { it.peerHandle == peer } ?: return@checked fail("Sesión perdida.")
     if (!Regex("[0-9]{4,16}").matches(pin)) return@checked fail("PIN incorrecto.")
     if (androidLabel(info) != null) {
       if (pin.length != 12) return@checked fail("La clave debe tener 12 dígitos.")
@@ -245,7 +245,7 @@ internal class AwareSession(
 
   private fun fail(message: String) = close(message, true)
 
-  fun close(message: String = "Canal cerrado.", failed: Boolean = false) {
+  fun close(message: String = "Sesión cerrada.", failed: Boolean = false) {
     if (closed) return
     closed = true
     socket?.close()

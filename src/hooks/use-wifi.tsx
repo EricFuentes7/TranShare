@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { PermissionsAndroid, Platform } from 'react-native';
 
-import Wifi, { Probe, type Peer, type Role, type WifiEvent } from '../../modules/wifi';
+import Wifi, { emptyChats, isTextPacket, Probe, TextSession,
+  type Channel, type Peer, type Role, type WifiEvent } from '../../modules/wifi';
 
 type Session = {
   id: number;
   role: Role;
   alias: string;
   probe?: Probe;
-  connected?: boolean;
+  chat?: TextSession;
   selected?: boolean;
   timer?: ReturnType<typeof setInterval>;
   deadline?: ReturnType<typeof setTimeout>;
@@ -32,8 +33,11 @@ function clearSession(session: Session) {
   clearTimeout(session.deadline);
 }
 
-export function useWifiDebug() {
+function useConnection() {
   const active = useRef<Session | null>(null);
+  const [name, setName] = useState('');
+  const [chats, setChats] = useState(emptyChats);
+  const [conversationId, setConversationId] = useState(0);
   const [role, setRole] = useState<Role>();
   const [link, setLink] = useState<Link>();
   const [peers, setPeers] = useState<Peer[]>([]);
@@ -49,9 +53,10 @@ export function useWifiDebug() {
     setLog(previous => [{ time, message }, ...previous].slice(0, 40));
   }, []);
 
-  const stop = useCallback((message = 'Canal cerrado.', failed = false) => {
+  const stop = useCallback((message = 'Conexión cerrada.', failed = false) => {
     if (!active.current) return;
     clearSession(active.current);
+    active.current.chat?.close();
     active.current = null;
     setRole(undefined);
     setLink(undefined);
@@ -60,7 +65,7 @@ export function useWifiDebug() {
     setPeers([]);
     setError(failed);
     note(message);
-    void Wifi?.disconnect().catch(() => note('No se pudo cerrar el canal.'));
+    void Wifi?.disconnect().catch(() => note('No se pudo cerrar la conexión.'));
   }, [note]);
 
   const failure = useCallback((session: Session, reason: unknown) => {
@@ -73,6 +78,9 @@ export function useWifiDebug() {
     function handle(event: WifiEvent & { session: number }) {
       const session = active.current;
       if (!session || session.id !== event.session) return;
+      const transmit = (data: string) => {
+        native.send(data).catch(reason => failure(session, reason));
+      };
       switch (event.type) {
         case 'status': note(event.message); break;
         case 'closed':
@@ -94,24 +102,34 @@ export function useWifiDebug() {
             if (active.current !== session) return;
             const now = performance.now();
             if (probe.expired(now)) {
-              stop(session.connected ? 'Se perdió la conexión.' : 'La ruta no respondió en ambos sentidos.', true);
+              stop(session.chat ? 'Se perdió la conexión.' : 'La ruta no respondió en ambos sentidos.', true);
               return;
             }
-            native.send(probe.ping(now)).catch(reason => failure(session, reason));
+            transmit(probe.ping(now));
+            session.chat?.tick(now);
           };
           session.timer = setInterval(ping, 1000);
           ping();
           break;
         }
         case 'packet': {
-          const result = session.probe?.receive(event.data, performance.now());
-          if (!result) return;
-          if ('response' in result) {
-            native.send(result.response).catch(reason => failure(session, reason));
+          const probe = session.probe;
+          const now = performance.now();
+          if (!probe || probe.expired(now)) return;
+          if (isTextPacket(event.data)) {
+            session.chat?.receive(event.data);
             return;
           }
-          if (!session.connected) {
-            session.connected = true;
+          const result = probe.receive(event.data, now);
+          if (!result) return;
+          if ('response' in result) {
+            transmit(result.response);
+            return;
+          }
+          if (!session.chat) {
+            session.chat = new TextSession(probe.nonce, probe.peerId, result.link.alias, transmit, setChats);
+            setChats(emptyChats);
+            setConversationId(session.id);
             const direction = session.role === 'host' ? 'Conexión entrante' : 'Conexión saliente';
             note(`${direction} · ${result.link.alias} · ${result.link.id}`);
           }
@@ -135,6 +153,7 @@ export function useWifiDebug() {
     if (active.current || !Wifi) return;
     const session: Session = { id: ++nextId, alias, role };
     active.current = session;
+    setName(alias);
     setRole(role);
     setError(false);
     note('Comprobando Wi-Fi Aware…');
@@ -168,6 +187,27 @@ export function useWifiDebug() {
     Wifi?.submitPin?.(pin).catch(reason => failure(session, reason));
   }
 
-  return { available: !!Wifi, role, link, peers, code, pinLength, error, message, log,
+  function send(channel: Channel, body: string, retry?: number) {
+    const session = active.current;
+    const now = performance.now();
+    if (!session?.chat || session.id !== conversationId || session.probe?.expired(now)) return false;
+    return session.chat.send(channel, body, now, retry);
+  }
+
+  return { available: !!Wifi, name, setName, chats, conversationId, send,
+    role, link, peers, code, pinLength, error, message, log,
     clearLog: () => setLog([]), start, select, submit, stop };
+}
+
+const WifiContext = createContext<ReturnType<typeof useConnection> | null>(null);
+
+export function WifiProvider({ children }: { children: ReactNode }) {
+  const connection = useConnection();
+  return <WifiContext.Provider value={connection}>{children}</WifiContext.Provider>;
+}
+
+export function useWifi() {
+  const wifi = useContext(WifiContext);
+  if (!wifi) throw new Error('WifiProvider missing');
+  return wifi;
 }

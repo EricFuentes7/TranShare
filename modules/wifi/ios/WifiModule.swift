@@ -51,7 +51,7 @@ public class WifiModule: Module {
 
   @MainActor private func close() {
     if #available(iOS 26.0, *) {
-      (active as? AwareSession)?.finish("Canal cerrado.")
+      (active as? AwareSession)?.finish("Sesión cerrada.")
     }
     active = nil
   }
