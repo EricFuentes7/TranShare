@@ -1,7 +1,7 @@
 export const validAlias = (value: string) => value === value.trim() &&
   /^[\p{L}\p{M}\p{N} ._-]{1,28}$/u.test(value);
 
-type Reply = { alias: string; id: string; rtt: number };
+type Reply = { voiceChannel?: number; alias: string; id: string; rtt: number };
 type Result = { response: string } | { link: Reply };
 
 // Echo a per-session challenge. A received ping alone never proves that our
@@ -33,7 +33,7 @@ export class Probe {
     return JSON.stringify({ v: 1, id: this.nonce, seq });
   }
 
-  receive(data: string, now: number): Result | undefined {
+  receive(data: string, now: number, voiceChannel?: number): Result | undefined {
     if (data.length > 1024 || this.expired(now)) return;
     let packet;
     try { packet = JSON.parse(data); } catch { return; }
@@ -46,7 +46,7 @@ export class Probe {
       if (packet.seq <= this.received) return;
       this.received = packet.seq;
       return { response: JSON.stringify({
-        v: 1, id: this.nonce, seq: packet.seq, echo: packet.id, alias: this.alias,
+        v: 1, id: this.nonce, seq: packet.seq, echo: packet.id, alias: this.alias, voiceChannel,
       }) };
     }
 
@@ -56,10 +56,16 @@ export class Probe {
     this.remote = packet.id;
     this.acknowledged = packet.seq;
     this.lastReply = now;
-    return { link: { alias: packet.alias, id: this.remote.slice(0, 8), rtt: Math.round(now - sentAt) } };
+    const link: Reply = { alias: packet.alias, id: this.remote.slice(0, 8), rtt: Math.round(now - sentAt) };
+    if (Number.isInteger(packet.voiceChannel) && packet.voiceChannel >= 0 && packet.voiceChannel < 256) {
+      link.voiceChannel = packet.voiceChannel;
+    }
+    return { link };
   }
 
   expired(now: number) {
-    return now - this.lastReply >= 8000;
+    // Android can still be bringing up the other end of the Wi-Fi Aware path.
+    const timeout = this.acknowledged === 0 ? 30000 : 8000;
+    return now - this.lastReply >= timeout;
   }
 }

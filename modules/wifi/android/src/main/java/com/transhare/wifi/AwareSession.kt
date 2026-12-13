@@ -10,11 +10,11 @@ import android.net.wifi.aware.*
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.system.OsConstants
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetSocketAddress
-import java.security.SecureRandom
+import java.security.GeneralSecurityException
+import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
@@ -26,7 +26,8 @@ internal class AwareSession(
   context: Context,
   private val host: Boolean,
   private val emit: (Map<String, Any>) -> Unit
-) {
+) : RadioSession {
+  private var gain = 100
   private val main = Handler(Looper.getMainLooper())
   private val manager = checkNotNull(context.getSystemService(WifiAwareManager::class.java))
   private val connectivity = checkNotNull(context.getSystemService(ConnectivityManager::class.java))
@@ -35,15 +36,17 @@ internal class AwareSession(
   private var discovery: DiscoverySession? = null
   private var callback: ConnectivityManager.NetworkCallback? = null
   private var socket: DatagramSocket? = null
-  private var remote: InetSocketAddress? = null
+  @Volatile private var voice: VoiceStream? = null
+  @Volatile private var remote: InetSocketAddress? = null
   private var closed = false
   private val channel = UUID.randomUUID().toString().take(4)
-  private val code = SecureRandom().let { rng -> (1..12).joinToString("") { rng.nextInt(10).toString() } }
+  private val sessionKey by lazy { SessionKey() }
   private val peers = mutableMapOf<String, ServiceDiscoveryInfo>()
   private val verified = mutableSetOf<PeerHandle>()
   private var selected: PeerHandle? = null
   private var canPair = false
-  private var directKey: String? = null
+  private var androidPeer = false
+  private var pendingSecret: String? = null
 
   private fun status(message: String) = emit(mapOf("type" to "status", "message" to message))
 
@@ -52,7 +55,7 @@ internal class AwareSession(
     try { action() } catch (e: Exception) { fail(e.message ?: "Error de Wi-Fi Aware.") }
   }
 
-  fun start() = checked {
+  override fun start() = checked {
     canPair = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
       manager.characteristics?.isAwarePairingSupported == true
     status("Iniciando Wi-Fi Aware…")
@@ -63,7 +66,8 @@ internal class AwareSession(
         attached = session
         checked {
           if (host) {
-            val info = "TS1-$channel".toByteArray()
+            val publicKey = Base64.getEncoder().encodeToString(sessionKey.publicBytes())
+            val info = "TS2-$channel:$publicKey".toByteArray()
             val config = PublishConfig.Builder().setServiceName(SERVICE).setServiceSpecificInfo(info).build()
             session.publish(config, events, main)
           } else {
@@ -84,8 +88,8 @@ internal class AwareSession(
   }
 
   private fun androidLabel(info: ServiceDiscoveryInfo): String? {
-    val tag = info.serviceSpecificInfo?.decodeToString() ?: return null
-    return if (Regex("TS1-[a-f0-9]{4}").matches(tag)) "Android · ${tag.takeLast(4)}" else null
+    val tag = info.serviceSpecificInfo?.decodeToString()?.substringBefore(":") ?: return null
+    return if (Regex("TS2-[a-f0-9]{4}").matches(tag)) "Android · ${tag.takeLast(4)}" else null
   }
 
   private fun listPeers() {
@@ -102,8 +106,7 @@ internal class AwareSession(
     override fun onPublishStarted(session: PublishDiscoverySession) {
       if (closed) return session.close()
       discovery = session
-      status("Sesión $channel abierta para otro Android. Comparte la clave en persona.")
-      emit(mapOf("type" to "code", "code" to code))
+      status("Sesión $channel abierta. Esperando al otro Android…")
     }
     override fun onSubscribeStarted(session: SubscribeDiscoverySession) {
       if (closed) return session.close()
@@ -112,6 +115,10 @@ internal class AwareSession(
     }
     override fun onServiceDiscovered(info: ServiceDiscoveryInfo) {
       if (closed || selected != null) return
+      if (info.serviceSpecificInfo?.decodeToString()?.startsWith("TS1-") == true) {
+        status("El otro Android necesita actualizar TranShare.")
+        return
+      }
       if (!canPair && androidLabel(info) == null) return
       val key = peers.entries.firstOrNull { it.value.peerHandle == info.peerHandle }?.key
       if (key == null && peers.size >= 32) return
@@ -124,16 +131,30 @@ internal class AwareSession(
       listPeers()
     }
 
-    // Discovery messages carry no key. A request only starts path negotiation.
     override fun onMessageReceived(peer: PeerHandle, message: ByteArray) {
-      if (!host || selected != null || !message.contentEquals(REQUEST)) return
-      selected = peer
-      requestPath(peer, code)
+      if (closed || (selected != null && peer != selected)) return
+      if (!host && (!androidPeer || selected != peer || callback != null)) return
+      if (!host) {
+        if (message.contentEquals(READY)) pendingSecret?.let { requestPath(peer, it) }
+        return
+      }
+      if (message.size !in (REQUEST.size + 1)..160 || !message.copyOf(REQUEST.size).contentEquals(REQUEST)) return
+      val secret = try {
+        sessionKey.agree(message.copyOfRange(REQUEST.size, message.size))
+      } catch (_: GeneralSecurityException) {
+        return
+      }
+      if (selected == null) {
+        selected = peer
+        androidPeer = true
+        pendingSecret = secret
+        emit(mapOf("type" to "code", "code" to SessionKey.fingerprint(secret)))
+        status("Solicitud recibida. Comprueba que el identificador coincide en los dos móviles.")
+      } else if (callback != null && pendingSecret == secret) {
+        checked { discovery?.sendMessage(peer, READY_ID, READY) }
+      }
     }
-    override fun onMessageSendFailed(messageId: Int) = fail("El otro móvil no recibió la solicitud.")
-    override fun onMessageSendSucceeded(messageId: Int) {
-      selected?.let { requestPath(it, directKey ?: return) }
-    }
+
     override fun onBootstrappingSucceeded(peer: PeerHandle, method: Int) {
       if (!closed && peer == selected) emit(mapOf("type" to "pin", "length" to 0))
     }
@@ -151,17 +172,26 @@ internal class AwareSession(
     }
     override fun onPairingVerificationSucceed(peer: PeerHandle, alias: String) {
       verified.add(peer)
-      if (peer == selected && directKey == null) requestPath(peer, null)
+      if (peer == selected && !androidPeer) requestPath(peer, null)
     }
   }
 
-  fun select(id: String) = checked {
+  override fun select(id: String) = checked {
     if (selected != null) return@checked
     val info = peers[id] ?: return@checked fail("El dispositivo ya no está disponible.")
     val peer = info.peerHandle
     selected = peer
     when {
-      androidLabel(info) != null -> emit(mapOf("type" to "pin", "length" to 12))
+      androidLabel(info) != null -> {
+        androidPeer = true
+        status("Conectando con ${androidLabel(info)}…")
+        val encoded = checkNotNull(info.serviceSpecificInfo).decodeToString().substringAfter(":")
+        val secret = sessionKey.agree(Base64.getDecoder().decode(encoded))
+        pendingSecret = secret
+        emit(mapOf("type" to "code", "code" to SessionKey.fingerprint(secret)))
+        status("Esperando que el otro móvil acepte la conexión.")
+        joinAndroid(peer, 30)
+      }
       !canPair -> fail("Este Android no admite el emparejamiento NAN requerido por iOS.")
       peer in verified -> requestPath(peer, null)
       info.pairedAlias != null -> status("Verificando el vínculo NAN…")
@@ -172,19 +202,27 @@ internal class AwareSession(
     }
   }
 
-  fun submitPin(pin: String) = checked {
+  override fun approve(identifier: String) = checked {
     val peer = selected ?: return@checked
-    val info = peers.values.firstOrNull { it.peerHandle == peer } ?: return@checked fail("Sesión perdida.")
+    val secret = pendingSecret ?: return@checked
+    if (!host || callback != null || identifier != SessionKey.fingerprint(secret)) return@checked
+    requestPath(peer, secret)
+    if (!closed) discovery?.sendMessage(peer, READY_ID, READY)
+  }
+
+  private fun joinAndroid(peer: PeerHandle, attempts: Int): Unit = checked {
+    if (callback != null || selected != peer) return@checked
+    if (attempts == 0) return@checked fail("El otro Android no respondió. Vuelve a buscar la sesión.")
+    discovery?.sendMessage(peer, JOIN_ID, REQUEST + sessionKey.publicBytes())
+    main.postDelayed({ joinAndroid(peer, attempts - 1) }, 2000)
+  }
+
+  override fun submitPin(pin: String) = checked {
+    val peer = selected ?: return@checked
+    if (!canPair || androidPeer) return@checked
     if (!Regex("[0-9]{4,16}").matches(pin)) return@checked fail("PIN incorrecto.")
-    if (androidLabel(info) != null) {
-      if (pin.length != 12) return@checked fail("La clave debe tener 12 dígitos.")
-      directKey = pin
-      discovery?.sendMessage(peer, 1, REQUEST)
-    } else {
-      if (!canPair) return@checked fail("Este Android no admite el emparejamiento NAN requerido por iOS.")
-      val alias = "Transhare-${UUID.randomUUID().toString().take(6)}"
-      discovery?.initiatePairingRequest(peer, alias, Characteristics.WIFI_AWARE_CIPHER_SUITE_NCS_PK_PASN_128, pin)
-    }
+    val alias = "Transhare-${UUID.randomUUID().toString().take(6)}"
+    discovery?.initiatePairingRequest(peer, alias, Characteristics.WIFI_AWARE_CIPHER_SUITE_NCS_PK_PASN_128, pin)
   }
 
   private fun requestPath(peer: PeerHandle, key: String?) = checked {
@@ -192,24 +230,25 @@ internal class AwareSession(
     status("Negociando la ruta Wi-Fi Aware…")
     val spec = WifiAwareNetworkSpecifier.Builder(checkNotNull(discovery), peer)
     if (key != null) spec.setPskPassphrase(key)
-    if (host) spec.setPort(PORT).setTransportProtocol(OsConstants.IPPROTO_UDP)
     val request = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI_AWARE)
       .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
       .setNetworkSpecifier(spec.build()).build()
     val listener = object : ConnectivityManager.NetworkCallback() {
-      override fun onUnavailable() = fail("Ruta no disponible. Comprueba la clave y vuelve a intentarlo.")
+      override fun onUnavailable() = fail("Android no pudo abrir la ruta Wi-Fi Aware. Vuelve a crear la sesión.")
       override fun onLost(network: Network) = fail("Se perdió la ruta Wi-Fi Aware.")
       override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
         if (closed || socket != null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI_AWARE)) return
         val info = caps.transportInfo as? WifiAwareNetworkInfo ?: return
         val address = info.peerIpv6Addr ?: return
-        if (!host && info.port == 0) return
+        // Both Android peers know the port; only iOS advertises it during negotiation.
+        val port = if (key != null) PORT else info.port
+        if (!host && port == 0) return
         checked {
           val udp = DatagramSocket(null)
           socket = udp
           network.bindSocket(udp)
           udp.bind(InetSocketAddress(if (host) PORT else 0))
-          if (!host) remote = InetSocketAddress(address, info.port)
+          if (!host) remote = InetSocketAddress(address, port)
           val label = if (key == null) "Dispositivo NAN vinculado" else "Android"
           emit(mapOf("type" to "route", "name" to label, "nonce" to UUID.randomUUID().toString()))
           thread(name = "transhare-udp") {
@@ -220,6 +259,10 @@ internal class AwareSession(
                 udp.receive(packet)
                 if (packet.address != address || packet.length > 1024) continue
                 val source = packet.socketAddress as InetSocketAddress
+                if (packet.length > 0 && VoiceStream.isVoice(bytes[0])) {
+                  if (source == remote) voice?.receive(bytes, packet.length)
+                  continue
+                }
                 val data = String(bytes, 0, packet.length, Charsets.UTF_8)
                 main.post {
                   if (!closed && (remote == null || remote == source)) {
@@ -237,7 +280,31 @@ internal class AwareSession(
     connectivity.requestNetwork(request, listener, main, 30000)
   }
 
-  fun send(data: String) {
+  override fun tune(channel: Int) {
+    if (closed) return
+    if (channel >= 0 && voice == null) {
+      val udp = socket ?: return
+      val destination = remote ?: return
+      voice = VoiceStream(true, { data ->
+        udp.send(DatagramPacket(data, data.size, destination))
+      }) { event ->
+        main.post { if (!closed) emit(event) }
+      }.apply { volume = gain }
+    }
+    voice?.tune(channel)
+  }
+
+  override fun volume(value: Int) {
+    gain = value
+    voice?.volume = value
+  }
+
+  override fun talk(pressed: Boolean) {
+    if (pressed) checkNotNull(voice) { "Canal de voz no disponible." }
+    voice?.talk(pressed)
+  }
+
+  override fun send(data: String) {
     val destination = remote ?: return
     val udp = socket ?: return
     val bytes = data.toByteArray()
@@ -250,9 +317,11 @@ internal class AwareSession(
 
   private fun fail(message: String) = close(message, true)
 
-  fun close(message: String = "Sesión cerrada.", failed: Boolean = false) {
+  override fun close(message: String, failed: Boolean) {
     if (closed) return
     closed = true
+    voice?.close()
+    voice = null
     socket?.close()
     writer.shutdownNow()
     callback?.let { runCatching { connectivity.unregisterNetworkCallback(it) } }
@@ -264,6 +333,9 @@ internal class AwareSession(
   companion object {
     private const val SERVICE = "_transhare._udp"
     private const val PORT = 41761
-    private val REQUEST = "TS1-JOIN".toByteArray()
+    private const val JOIN_ID = 1
+    private const val READY_ID = 2
+    private val READY = "TS2-READY".toByteArray()
+    private val REQUEST = "TS2-JOIN".toByteArray()
   }
 }

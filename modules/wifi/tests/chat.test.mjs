@@ -135,3 +135,43 @@ test('each channel has a bounded history, including after a duplicate of an evic
     assert.equal(chats.Ruta.at(-1).body, '100');
   }
 });
+
+test('group delivery waits for every recipient and acknowledges retries without duplicates', () => {
+  function phone(id) {
+    const device = { chats: emptyChats, packets: [] };
+    device.session = new TextSession(id, '*', '', data => device.packets.push(data),
+      chats => { device.chats = chats; });
+    for (const other of ['a','b','c']) if (other !== id) device.session.member(other, other);
+    return device;
+  }
+  const [a, b, c] = ['a','b','c'].map(phone);
+  assert.ok(a.session.send('General', 'Hola', 0));
+  b.session.receive(a.packets[0], 'a');
+  b.session.receive(a.packets[0], 'a');
+  assert.equal(b.chats.General.length, 1);
+  assert.equal(b.packets.length, 2);
+  for (const ack of b.packets) a.session.receive(ack, 'b');
+  assert.equal(a.chats.General[0].delivery, 'sending');
+  c.session.receive(a.packets[0], 'a');
+  a.session.receive(c.packets[0], 'c');
+  assert.equal(a.chats.General[0].delivery, 'delivered');
+});
+
+test('reconnect keeps history, clears old peers and never resends to a different group', () => {
+  const packets = [];
+  let history;
+  const chat = new TextSession('old', '*', '', data => packets.push(data), chats => { history = chats; });
+  chat.member('b', 'Bea');
+  assert.ok(chat.send('General', 'Primero', 0));
+  chat.reconnect('new');
+  chat.tick(5000);
+  assert.equal(packets.length, 1);
+  assert.equal(history.General[0].delivery, 'failed');
+  assert.equal(chat.send('General', 'Segundo', 5100), false);
+  chat.member('c', 'Carlos');
+  assert.ok(chat.send('General', 'Segundo', 5200));
+  assert.equal(JSON.parse(packets[1].slice(3)).from, 'new');
+  chat.receive('T1:{"from":"c","to":"new","seq":2,"channel":"General","ack":true}', 'c');
+  assert.equal(history.General[1].delivery, 'delivered');
+  assert.equal(history.General[0].body, 'Primero');
+});

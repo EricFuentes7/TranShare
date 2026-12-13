@@ -42,5 +42,25 @@ test('malformed messages and invalid aliases never confirm a link', () => {
   for (const data of ['null', '[]', '{}', 'x'.repeat(1025), '{', ping, b.receive(ping, 1).response]) {
     assert.equal(a.receive(data, 10), undefined);
   }
-  assert.equal(a.expired(8000), true);
+  assert.equal(a.expired(30000), true);
+});
+
+test('allows slow initial negotiation but still expires a silent connected peer', () => {
+  const host = new Probe(first, 'A', 0);
+  const client = new Probe(second, 'B', 12000);
+  assert.equal(host.expired(12000), false);
+  const reply = client.receive(host.ping(12000), 12010);
+  assert.ok(host.receive(reply.response, 12020).link);
+  assert.equal(host.expired(20020), true);
+});
+
+
+test('voice channel follows verified replies and disappears for text-only clients', () => {
+  const a = new Probe(first, 'A', 0);
+  const b = new Probe(second, 'B', 0);
+  for (const [i, channel] of [0, 2, undefined, -1, 256].entries()) {
+    const reply = b.receive(a.ping(i), i, channel);
+    const link = a.receive(reply.response, i).link;
+    assert.equal(link.voiceChannel, i < 2 ? channel : undefined);
+  }
 });

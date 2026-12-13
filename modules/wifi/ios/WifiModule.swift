@@ -1,3 +1,4 @@
+import Foundation
 import Dispatch
 import ExpoModulesCore
 
@@ -8,6 +9,14 @@ public class WifiModule: Module {
   public func definition() -> ModuleDefinition {
     Name("Wifi")
     Events("onWifi")
+
+    AsyncFunction("savedAlias") { () -> String in
+      UserDefaults.standard.string(forKey: "transhare.profile.alias") ?? ""
+    }
+
+    AsyncFunction("saveAlias") { (alias: String) in
+      UserDefaults.standard.set(alias, forKey: "transhare.profile.alias")
+    }
 
     AsyncFunction("availability") { () -> String in
       guard #available(iOS 26.0, *) else { return "Wi-Fi Aware requiere iOS 26 o posterior." }

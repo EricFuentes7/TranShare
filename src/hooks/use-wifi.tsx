@@ -1,7 +1,8 @@
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { PermissionsAndroid, Platform } from 'react-native';
 
-import Wifi, { emptyChats, isTextPacket, Probe, TextSession,
+import type { Bridge, Member, Transport } from '../../modules/wifi/src/Wifi.types';
+import Wifi, { validAlias, emptyChats, isTextPacket, Probe, TextSession,
   type Channel, type Peer, type Role, type WifiEvent } from '../../modules/wifi';
 
 type Session = {
@@ -11,18 +12,22 @@ type Session = {
   probe?: Probe;
   chat?: TextSession;
   selected?: boolean;
+  joined?: boolean;
+  reconnect?: (reason: string) => void;
   timer?: ReturnType<typeof setInterval>;
   deadline?: ReturnType<typeof setTimeout>;
 };
 
-type Link = { alias: string; id: string; rtt: number };
+type Link = { voiceChannel?: number; alias: string; id: string; rtt: number };
 let nextId = 0;
 
-async function requestPermissions() {
+async function requestPermissions(automatic: boolean) {
   if (Platform.OS !== 'android') return;
   const { NEARBY_WIFI_DEVICES, ACCESS_LOCAL_NETWORK } = PermissionsAndroid.PERMISSIONS;
   const permissions = Platform.Version >= 37 ? [NEARBY_WIFI_DEVICES, ACCESS_LOCAL_NETWORK] : [NEARBY_WIFI_DEVICES];
-  const result = await PermissionsAndroid.requestMultiple(permissions);
+  const p = PermissionsAndroid.PERMISSIONS;
+  const bluetooth = automatic ? [p.BLUETOOTH_CONNECT, p.BLUETOOTH_SCAN, p.BLUETOOTH_ADVERTISE] : [];
+  const result = await PermissionsAndroid.requestMultiple([...permissions, ...bluetooth, p.POST_NOTIFICATIONS]);
   if (permissions.some(key => result[key] !== PermissionsAndroid.RESULTS.GRANTED)) {
     throw new Error('Permite el acceso a dispositivos cercanos y a la red local en Ajustes.');
   }
@@ -35,10 +40,33 @@ function clearSession(session: Session) {
 
 function useConnection() {
   const active = useRef<Session | null>(null);
-  const [name, setName] = useState('');
+  const [name, updateName] = useState('');
+  const setName = useCallback((alias: string) => {
+    updateName(alias);
+    if (!validAlias(alias)) return;
+    if (Platform.OS === 'web') {
+      try { window.localStorage.setItem('transhare.profile.alias', alias); }
+      catch { /* Storage can be disabled in private browsing. */ }
+    } else {
+      void Wifi?.saveAlias?.(alias).catch(() => {});
+    }
+  }, []);
+  const [automatic, setAutomatic] = useState(!!Wifi?.startDirect);
+  const [direct, setDirect] = useState(!!Wifi?.startDirect);
+  const [transport, setTransport] = useState<Transport>('Híbrido');
+  const [actualMode, setActualMode] = useState<Transport>();
+  const [frequency, setFrequency] = useState(0);
+  const [receiving, setReceiving] = useState(false);
+  const [gain, setGain] = useState(100);
+  const [speaker, setSpeaker] = useState('');
+  const [members, setMembers] = useState<Member[]>([]);
+  const [guests, setGuests] = useState(0);
+  const [bridge, setBridge] = useState<Bridge>({ state: 'idle', message: '', peers: [] });
   const [chats, setChats] = useState(emptyChats);
   const [conversationId, setConversationId] = useState(0);
   const [role, setRole] = useState<Role>();
+  const voiceChannel = useRef<number | undefined>(undefined);
+  const [voiceError, setVoiceError] = useState('');
   const [link, setLink] = useState<Link>();
   const [peers, setPeers] = useState<Peer[]>([]);
   const [code, setCode] = useState('');
@@ -46,6 +74,11 @@ function useConnection() {
   const [error, setError] = useState(false);
   const [message, setMessage] = useState('Enciende el Wi-Fi en ambos móviles. No necesitas un router.');
   const [log, setLog] = useState<{ time: string; message: string }[]>([]);
+
+  function volume(value: number) {
+    setGain(value);
+    void Wifi?.volume?.(value).catch(() => setVoiceError('No se pudo ajustar el volumen.'));
+  }
 
   const note = useCallback((message: string) => {
     const time = new Date().toTimeString().slice(0, 8);
@@ -60,6 +93,14 @@ function useConnection() {
     active.current = null;
     setRole(undefined);
     setLink(undefined);
+    setActualMode(undefined);
+    setFrequency(0);
+    setReceiving(false);
+    setSpeaker('');
+    setGuests(0);
+    setMembers([]);
+    setBridge({ state: 'idle', message: '', peers: [] });
+    setVoiceError('');
     setCode('');
     setPinLength(undefined);
     setPeers([]);
@@ -77,14 +118,54 @@ function useConnection() {
     const native = Wifi;
     function handle(event: WifiEvent & { session: number }) {
       const session = active.current;
+      if (event.type === 'shutdown') {
+        stop('Desconectado desde Android.');
+        return;
+      }
       if (!session || session.id !== event.session) return;
       const transmit = (data: string) => {
         native.send(data).catch(reason => failure(session, reason));
       };
       switch (event.type) {
+        case 'receiving':
+          setReceiving(event.active);
+          setSpeaker(event.active ? event.alias ?? '' : '');
+          break;
+        case 'bridge': setBridge(event); break;
+        case 'links': setGuests(event.wifi); break;
+        case 'group':
+          clearTimeout(session.deadline);
+          setPeers([]);
+          setActualMode(event.mode);
+          setFrequency(event.frequency);
+          session.joined = true;
+          session.role = event.host ? 'host' : 'join';
+          setRole(session.role);
+          if (session.chat) session.chat.reconnect(event.id);
+          else {
+            setConversationId(session.id);
+            setChats(emptyChats);
+            session.chat = new TextSession(event.id, '*', '', transmit, setChats);
+          }
+          session.timer = setInterval(() => session.chat?.tick(performance.now()), 500);
+          setLink({ alias: 'Grupo', id: event.id, rtt: 0 });
+          note(session.role === 'host' ? 'Grupo abierto. Acepta las invitaciones de Android.' : 'Te has unido al grupo.');
+          break;
+        case 'member':
+          session.chat?.member(event.id, event.alias);
+          setMembers(previous => {
+            const others = previous.filter(person => person.id !== event.id);
+            return event.alias ? [...others, event] : others;
+          });
+          break;
+        case 'groupText': session.chat?.receive(event.data, event.id); break;
+        case 'voiceError': setVoiceError(event.message); break;
         case 'status': note(event.message); break;
-        case 'closed':
-        case 'error': stop(event.message, event.type === 'error'); break;
+        case 'closed': stop(event.message); break;
+        case 'error':
+          if (session.reconnect) session.reconnect(event.message);
+          else stop(event.message, true);
+          break;
         case 'peers':
           if (!session.selected && !session.probe) setPeers(event.peers);
           break;
@@ -95,7 +176,9 @@ function useConnection() {
           clearTimeout(session.deadline);
           setCode('');
           setPeers([]);
-          note(`Comprobando UDP con ${event.name}…`);
+          setActualMode(event.mode ?? 'UDP');
+          setFrequency(event.frequency ?? 0);
+          note(`Comprobando ${event.mode ?? 'UDP'} con ${event.name}…`);
           const probe = new Probe(event.nonce, session.alias, performance.now());
           session.probe = probe;
           const ping = () => {
@@ -120,7 +203,7 @@ function useConnection() {
             session.chat?.receive(event.data);
             return;
           }
-          const result = probe.receive(event.data, now);
+          const result = probe.receive(event.data, now, voiceChannel.current);
           if (!result) return;
           if ('response' in result) {
             transmit(result.response);
@@ -149,25 +232,87 @@ function useConnection() {
     };
   }, [failure, note, stop]);
 
-  async function start(role: Role, alias: string, pairOnly = false) {
+  async function start(role: Role | 'auto', alias: string, pairOnly = false) {
     if (active.current || !Wifi) return;
-    const session: Session = { id: ++nextId, alias, role };
+    const auto = role === 'auto';
+    const session: Session = { id: ++nextId, alias, role: auto ? 'join' : role };
     active.current = session;
     setName(alias);
-    setRole(role);
+    setRole(session.role);
+    if (direct) setAutomatic(auto);
     setError(false);
-    note('Comprobando Wi-Fi Aware…');
+    note(direct ? 'Preparando Wi-Fi Direct…' : 'Comprobando Wi-Fi Aware…');
     try {
-      const unavailable = await Wifi.availability();
+      const unavailable = direct ? '' : await Wifi.availability();
       if (unavailable) throw new Error(unavailable);
       if (active.current !== session) return;
-      await requestPermissions();
+      await requestPermissions(auto);
       if (active.current !== session) return;
+      if (auto && Wifi.startDirect) {
+        const native = Wifi;
+        let failures = 0;
+        const connect = async () => {
+          if (active.current !== session) return;
+          const id = session.id;
+          session.deadline = setTimeout(() => {
+            if (session.id === id) session.reconnect?.('Tiempo de conexión agotado.');
+          }, 48000);
+          try {
+            await native.startDirect!(id, 'auto', transport, alias);
+          } catch (reason) {
+            if (session.id === id) failure(session, reason);
+          }
+        };
+        session.reconnect = reason => {
+          if (active.current !== session) return;
+          if (reason.includes('Ya existe un grupo') || reason.includes('Activa Wi-Fi')) {
+            stop(reason, true);
+            return;
+          }
+          clearSession(session);
+          if (session.joined) failures = 0;
+          session.joined = false;
+          session.chat?.close();
+          session.id = ++nextId;
+          setLink(undefined);
+          setMembers([]);
+          setGuests(0);
+          setReceiving(false);
+          setSpeaker('');
+          setFrequency(0);
+          setActualMode(undefined);
+          setBridge({ state: 'idle', message: '', peers: [] });
+          note(reason + ' Reconectando…');
+          const delay = Math.min(30000, 2500 * 2 ** Math.min(failures++, 4));
+          session.deadline = setTimeout(connect, delay + Math.random() * 1500);
+        };
+        await connect();
+        return;
+      }
       session.deadline = setTimeout(() => {
         if (active.current === session) stop('Tiempo agotado. Comprueba el otro dispositivo y vuelve a intentarlo.', true);
       }, 120000);
-      await Wifi.start(session.id, role, pairOnly);
+      if (direct && Wifi.startDirect) await Wifi.startDirect(session.id, role, transport, alias);
+      else await Wifi.start(session.id, session.role, pairOnly);
     } catch (reason) { failure(session, reason); }
+  }
+
+  async function bridgeAction(command: string) {
+    const session = active.current;
+    if (!session || !Wifi?.bridge) return;
+    try {
+      if (command === 'offer' || command === 'scan') {
+        const p = PermissionsAndroid.PERMISSIONS;
+        const permissions = [p.BLUETOOTH_CONNECT, p.BLUETOOTH_SCAN, p.BLUETOOTH_ADVERTISE];
+        const granted = await PermissionsAndroid.requestMultiple(permissions);
+        if (permissions.some(key => granted[key] !== PermissionsAndroid.RESULTS.GRANTED)) {
+          throw new Error('Permite los dispositivos cercanos para usar Bluetooth.');
+        }
+      }
+      if (active.current === session) await Wifi.bridge(command);
+    } catch (reason) {
+      if (active.current === session) setBridge({ state: 'idle', message: String(reason), peers: [] });
+    }
   }
 
   function select(peer: Peer) {
@@ -177,6 +322,13 @@ function useConnection() {
     note(`Seleccionado · ${peer.name}`);
     setPeers([]);
     Wifi?.select(peer.id).catch(reason => failure(session, reason));
+  }
+
+  function approve() {
+    const session = active.current;
+    if (!session || session.role !== 'host' || !code || !Wifi?.approve) return;
+    setCode('');
+    Wifi.approve(code).catch(reason => failure(session, reason));
   }
 
   function submit(pin: string) {
@@ -190,13 +342,22 @@ function useConnection() {
   function send(channel: Channel, body: string, retry?: number) {
     const session = active.current;
     const now = performance.now();
-    if (!session?.chat || session.id !== conversationId || session.probe?.expired(now)) return false;
+    if (!session?.chat || !link || session.probe?.expired(now)) return false;
     return session.chat.send(channel, body, now, retry);
   }
 
-  return { available: !!Wifi, name, setName, chats, conversationId, send,
+  const tuneVoice = useCallback((channel?: number) => {
+    if (!Wifi?.tuneVoice) return;
+    voiceChannel.current = channel;
+    setVoiceError('');
+    void Wifi.tuneVoice(channel ?? -1).catch(() => setVoiceError('No se pudo activar el canal de voz.'));
+  }, []);
+
+  return { automatic, setAutomatic, members, guests, bridge, bridgeAction, speaker, direct, setDirect, transport, setTransport, actualMode, frequency, receiving, gain, volume,
+    supportsDirect: !!Wifi?.startDirect, supportsVolume: !!Wifi?.volume,
+    tuneVoice, voiceError, setVoiceError, available: !!Wifi, name, setName, chats, conversationId, send,
     role, link, peers, code, pinLength, error, message, log,
-    clearLog: () => setLog([]), start, select, submit, stop };
+    clearLog: () => setLog([]), start, select, approve, submit, stop };
 }
 
 const WifiContext = createContext<ReturnType<typeof useConnection> | null>(null);

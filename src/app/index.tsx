@@ -1,11 +1,11 @@
-import { router } from 'expo-router';
-import { type ComponentRef, useRef, useState, useSyncExternalStore } from 'react';
-import { Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { router, useFocusEffect } from 'expo-router';
+import { type ComponentRef, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { AppState, Image, Keyboard, KeyboardAvoidingView, PermissionsAndroid, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Animated, { FadeIn, FadeInUp, FadeOut, FadeOutUp } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useWifi } from '@/hooks/use-wifi';
-import { channels, fitsText, validAlias } from '../../modules/wifi';
+import Wifi, { channels, fitsText, validAlias } from '../../modules/wifi';
 
 const supportsBlur = Platform.OS === 'web' || (Platform.OS === 'android' && Number(Platform.Version) >= 31);
 const red = '#D71916';
@@ -34,19 +34,94 @@ function Chat({ channel, setChannel }: { channel: number; setChannel: (index: nu
   const showNameInput = useSyncExternalStore(subscribeToHydration, () => true, () => false);
   const scroll = useRef<ComponentRef<ScrollView>>(null);
   const [name, setName] = useState('');
+  const editedName = useRef(false);
+  useEffect(() => {
+    if (wifi.name) return;
+    let cancelled = false;
+    async function restoreName() {
+      const saved = Platform.OS === 'web'
+        ? window.localStorage.getItem('transhare.profile.alias')
+        : await Wifi?.savedAlias?.();
+      if (!cancelled && !editedName.current && saved && validAlias(saved)) setName(saved);
+    }
+    void restoreName().catch(() => {});
+    return () => { cancelled = true; };
+  }, [wifi.name]);
   const [open, setOpen] = useState(false);
   const [drafts, setDrafts] = useState(() => channels.map(() => ''));
   const selected = channels[channel];
   const draft = drafts[channel];
   const body = draft.trim();
   const tooLong = !fitsText(body);
-  const canSend = !!wifi.link && !!body && !tooLong;
+  const canSend = !!wifi.link && (!wifi.direct || wifi.members.length > 0) && !!body && !tooLong;
   const validName = validAlias(name.trim());
+
+  const [talking, setTalking] = useState(false);
+  const press = useRef(0);
+  const connected = !!wifi.link;
+  const { tuneVoice, setVoiceError } = wifi;
+  const voiceAvailable = !!Wifi?.talk;
+  const group = wifi.direct && connected;
+  const sameChannel = group ? wifi.members.some(person => person.channel === channel) : wifi.link?.voiceChannel === channel;
+  const header = group ? `Grupo · ${wifi.members.length + 1} en línea` : wifi.link ? `Conectado con ${wifi.link.alias}`
+    : wifi.role ? 'Conectando…' : 'Conectar móviles';
+  const canTalk = sameChannel && !body && !open;
+
+  const release = useCallback(() => {
+    press.current++;
+    setTalking(false);
+    void Wifi?.talk?.(false).catch(() => setVoiceError('No se pudo detener el micrófono.'));
+  }, [setVoiceError]);
+
+  useEffect(() => {
+    if (Platform.OS === 'android' && connected && voiceAvailable) tuneVoice(channel);
+  }, [channel, connected, tuneVoice, voiceAvailable]);
+
+  useFocusEffect(useCallback(() => {
+    if (!connected || !voiceAvailable) return;
+    if (Platform.OS !== 'android') tuneVoice(channel);
+    const listener = AppState.addEventListener('change', state => {
+      if (state !== 'active') release();
+    });
+    return () => {
+      listener.remove();
+      release();
+      if (Platform.OS !== 'android') tuneVoice();
+    };
+  }, [channel, connected, release, tuneVoice, voiceAvailable]));
+
+  useEffect(() => {
+    if (canTalk) return release;
+  }, [canTalk, release]);
+
+  async function talk() {
+    if (!Wifi?.talk || !canTalk) return;
+    const token = ++press.current;
+    setVoiceError('');
+    try {
+      const mic = PermissionsAndroid.PERMISSIONS.RECORD_AUDIO;
+      const permitted = await PermissionsAndroid.check(mic);
+      if (token !== press.current) return;
+      if (!permitted) {
+        const result = await PermissionsAndroid.request(mic);
+        setVoiceError(result === PermissionsAndroid.RESULTS.GRANTED
+          ? 'Micrófono listo. Vuelve a pulsar Hablar.'
+          : 'Activa el permiso de micrófono para hablar.');
+        return;
+      }
+      await Wifi.talk(true);
+      if (token === press.current) setTalking(true);
+    } catch {
+      release();
+      setVoiceError('No se pudo activar el micrófono.');
+    }
+  }
 
   function enter() {
     if (!validName) return;
     Keyboard.dismiss();
-    wifi.setName(name.trim());
+    if (wifi.direct && wifi.automatic) void wifi.start('auto', name.trim());
+    else wifi.setName(name.trim());
   }
 
   function connect() {
@@ -65,19 +140,36 @@ function Chat({ channel, setChannel }: { channel: number; setChannel: (index: nu
 
   return (
     <SafeAreaView style={s.screen}>
-      <KeyboardAvoidingView style={s.page} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <KeyboardAvoidingView style={s.page} behavior={Platform.OS === 'web' ? undefined : 'padding'}>
         {!wifi.name ? (
           <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.welcome}>
-            <Wordmark />
+            <View style={s.titleFrame}>
+              <Wordmark />
+            </View>
             {showNameInput ? (
               <TextInput style={s.name} placeholderTextColor="#646462" placeholder="Nombre de usuario" value={name}
-                accessibilityLabel="Nombre de usuario" maxLength={24} onChangeText={setName}
+                accessibilityLabel="Nombre de usuario" maxLength={28} onChangeText={value => {
+                  editedName.current = true;
+                  setName(value);
+                }}
                 onSubmitEditing={enter} returnKeyType="go" autoCorrect={false} />
             ) : (
               <View style={s.namePlaceholder} />
             )}
             {!!name.trim() && !validName && (
               <Text style={s.warning}>Usa letras, números, espacios, puntos o guiones.</Text>
+            )}
+            {wifi.direct && (
+              <>
+                <Pressable accessibilityRole="switch" accessibilityState={{ checked: wifi.automatic }}
+                  onPress={() => wifi.setAutomatic(!wifi.automatic)} style={s.auto}>
+                  <Text style={s.autoLabel}>Malla automática</Text>
+                  <Text style={[s.user, wifi.automatic && { color: red }]}>{wifi.automatic ? 'SÍ' : 'NO'}</Text>
+                </Pressable>
+                <Text style={s.autoHint}>{wifi.automatic
+                  ? 'Los grupos cercanos pueden unirse y recibir tus mensajes y tu voz. Solo transmites al pulsar Hablar.'
+                  : 'Elige el grupo y los puentes desde Wi-Fi Direct.'}</Text>
+              </>
             )}
             <Pressable accessibilityRole="button" disabled={!validName} onPress={enter}
               style={[s.enter, !validName && { opacity: 0.5 }]}>
@@ -92,10 +184,10 @@ function Chat({ channel, setChannel }: { channel: number; setChannel: (index: nu
             </View>
             <View style={s.selector}>
               <Pressable accessibilityRole="button" onPress={connect} style={s.connection}>
-                <Text numberOfLines={1} style={s.connectionText}>
-                  {wifi.link ? `Conectado con ${wifi.link.alias}` : wifi.role ? 'Conectando…' : 'Conectar otro móvil'}
+                <Text accessibilityLiveRegion="polite" numberOfLines={1} style={[s.connectionText, wifi.receiving && s.speaking]}>
+                  {wifi.receiving && wifi.link ? `${wifi.speaker || wifi.link.alias} está hablando` : header}
                 </Text>
-                <Text style={s.connectionLabel}>Wi-Fi Aware ›</Text>
+                <Text style={s.connectionLabel}>{wifi.direct ? (wifi.automatic && wifi.role ? 'Malla auto' : 'Wi-Fi Direct') : 'Wi-Fi Aware'} ›</Text>
               </Pressable>
               <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }}
                 accessibilityLabel={`Canal ${selected}, cambiar canal`}
@@ -135,14 +227,14 @@ function Chat({ channel, setChannel }: { channel: number; setChannel: (index: nu
                     <Text style={s.day} accessibilityLiveRegion="polite">
                       {wifi.role || wifi.error ? wifi.message : wifi.available
                         ? 'Conecta otro móvil para enviar mensajes.'
-                        : 'Necesitas la app nativa con Wi-Fi Aware para conectar dos móviles.'}
+                        : 'Necesitas la app nativa para conectar los móviles.'}
                     </Text>
                   )}
                   {wifi.link && !wifi.chats[selected].length && (
                     <Text style={s.day}>Aún no hay mensajes en {selected}.</Text>
                   )}
                   {wifi.chats[selected].map(message => (
-                    <View key={`${message.delivery ? 'out' : 'in'}-${message.seq}`}
+                    <View key={`${message.delivery ? 'out' : message.sender ?? 'in'}-${message.seq}`}
                       style={[s.bubble, !!message.delivery && s.mine]}>
                       {!message.delivery && <Text style={s.author}>{message.author}</Text>}
                       <Text selectable style={[s.body, !!message.delivery && s.white]}>{message.body}</Text>
@@ -158,22 +250,38 @@ function Chat({ channel, setChannel }: { channel: number; setChannel: (index: nu
                   ))}
                 </ScrollView>
                 <View style={s.footer}>
+                  {!!wifi.voiceError && <Text style={s.warning}>{wifi.voiceError}</Text>}
+                  {connected && voiceAvailable && !body && !sameChannel && (
+                    <Text style={s.warning}>{group ? (wifi.members.length ? 'Nadie más en este canal' : 'Esperando participantes…') : wifi.link?.voiceChannel === undefined
+                      ? 'Voz no disponible en el otro móvil'
+                      : 'El otro móvil está en otro canal'}</Text>
+                  )}
                   {tooLong && <Text style={s.warning}>El mensaje es demasiado largo. Acórtalo para enviarlo.</Text>}
                   <View style={s.row}>
-                    <View style={s.field}>
+                    <View style={[s.field, !body && voiceAvailable && s.voiceField]}>
                       <Text accessible={false} aria-hidden style={[s.input, s.measure]}>{draft + '\u200B'}</Text>
                       <TextInput key={channel} style={[s.input, s.editor]}
-                        placeholder={wifi.link ? 'Mensaje' : 'Sin conexión'} accessibilityLabel="Mensaje"
-                        placeholderTextColor="#646462" editable={!!wifi.link}
+                        placeholder={talking ? 'Transmitiendo…' : wifi.link ? 'Mensaje' : 'Sin conexión'} accessibilityLabel="Mensaje"
+                        placeholderTextColor="#646462" editable={!!wifi.link && !talking}
                         multiline value={draft} onChangeText={edit} onFocus={() => setOpen(false)} />
                     </View>
-                    <Pressable accessibilityRole="button" accessibilityLabel="Enviar" disabled={!canSend}
-                      hitSlop={4} style={[s.action, !canSend && s.disabled]} onPress={send}>
-                      <View style={s.arrow}>
-                        <View style={s.tip} />
-                        <View style={s.stem} />
-                      </View>
-                    </Pressable>
+                    {!body && voiceAvailable ? (
+                      <Pressable key="voice" accessibilityRole="button" accessibilityLabel="Hablar"
+                        accessibilityHint="Mantén pulsado para transmitir en directo"
+                        disabled={!canTalk} delayLongPress={180} onLongPress={talk} onPressOut={release}
+                        style={({ pressed }) => [s.action, s.voiceAction, !sameChannel && s.disabled,
+                          pressed && sameChannel && s.pressedVoice]}>
+                        <Text style={s.control}>{talking ? 'En vivo' : 'Hablar'}</Text>
+                      </Pressable>
+                    ) : (
+                      <Pressable key="send" accessibilityRole="button" accessibilityLabel="Enviar" disabled={!canSend}
+                        hitSlop={4} style={[s.action, !canSend && s.disabled]} onPress={send}>
+                        <View style={s.arrow}>
+                          <View style={s.tip} />
+                          <View style={s.stem} />
+                        </View>
+                      </Pressable>
+                    )}
                   </View>
                 </View>
               </View>
@@ -192,9 +300,13 @@ const s = StyleSheet.create({
   screen: { flex: 1, backgroundColor: '#F6F5F1' },
   page: { flex: 1, width: '100%', maxWidth: 680, alignSelf: 'center' },
   welcome: { flexGrow: 1, justifyContent: 'center', padding: 24, width: '100%', maxWidth: 420, alignSelf: 'center' },
-  title: { width: '83%', aspectRatio: 1060 / 140, alignSelf: 'center', marginBottom: 42 },
+  titleFrame: { alignSelf: 'center', width: '72%', maxWidth: 216, height: 36, marginBottom: 24 },
+  title: { width: '100%', height: '100%' },
   name: { ...base, ...outline, fontSize: 17, paddingHorizontal: 20, minHeight: 54 },
   namePlaceholder: { ...outline, height: 54 },
+  auto: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 48, marginTop: 8, paddingHorizontal: 6 },
+  autoLabel: { ...base, fontSize: 16 },
+  autoHint: { ...base, fontSize: 13, lineHeight: 18, color: '#585855', marginHorizontal: 6, marginBottom: 8 },
   enter: { backgroundColor: red, alignItems: 'center', justifyContent: 'center', minHeight: 54, borderRadius: 28, marginTop: 12 },
   control: { ...base, color: 'white', fontSize: 17 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 20, gap: 16 },
@@ -204,6 +316,7 @@ const s = StyleSheet.create({
   connection: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8,
     minHeight: 44, marginTop: -12, marginBottom: 6, paddingHorizontal: 4 },
   connectionText: { ...base, fontSize: 16, flexShrink: 1 },
+  speaking: { color: red, fontWeight: '700' },
   connectionLabel: { ...base, color: red, fontSize: 15 },
   warning: { ...base, color: red, fontSize: 14, marginVertical: 8, textAlign: 'center' },
   delivery: { ...base, color: 'white', fontSize: 13, alignSelf: 'flex-end' },
@@ -237,6 +350,9 @@ const s = StyleSheet.create({
   editor: { position: 'absolute', left: 15, right: 15, height: '100%', paddingVertical: 10, outlineWidth: 0 },
   action: { position: 'absolute', right: 0, bottom: 0, height: 44, width: 44, borderRadius: 22,
     alignItems: 'center', justifyContent: 'center', backgroundColor: red },
+  voiceField: { marginRight: 100 },
+  voiceAction: { width: 92 },
+  pressedVoice: { backgroundColor: ink },
   disabled: { backgroundColor: '#838380' },
   arrow: { width: 18, height: 18, alignItems: 'center' },
   tip: { width: 12, height: 12, borderColor: 'white', borderTopWidth: 2, borderLeftWidth: 2, transform: [{ rotate: '45deg' }], top: 3 },
